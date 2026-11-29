@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { buildFeaturePanel, featureLabel, setFeature } from "@/editor/calligraphy/features";
 import { getMarkAdjust, MARK_SCALE_MAX, MARK_SCALE_MIN, markName, resetMarkAdjust, setMarkAdjust } from "@/editor/calligraphy/marks";
+import { patchGlyphs, resetGlyphs } from "@/editor/glyphs/glyphEdit";
 import { kashidaSlots } from "@/editor/calligraphy/kashida";
 import { glyphEngine } from "@/editor/glyphs/engine";
 import { useEngineStatus } from "@/editor/glyphs/useGlyphEngine";
@@ -68,15 +69,14 @@ export function CalligraphyPanel({ editor, o }: { editor: Editor; o: TextObject 
 
   const layout = font ? glyphEngine.layout(o) : null;
   const editingGlyph = glyphEdit?.objectId === o.id;
-  const primaryRef = editingGlyph ? glyphEdit.refs[glyphEdit.refs.length - 1] : undefined;
   const selRefs = editingGlyph ? glyphEdit.refs : [];
+  const primaryRef = selRefs[selRefs.length - 1];
   const selectedGlyphLayout = primaryRef ? layout?.glyphs.find((g) => g.editAt === primaryRef!.at && g.gid === primaryRef!.gid) : undefined;
   const glyphAdjustment = primaryRef ? o.glyphs.find((g) => g.at === primaryRef!.at && g.gid === primaryRef!.gid) : undefined;
-  const setGlyph = (patch: Partial<NonNullable<typeof glyphAdjustment>>, key: string) => {
-    if (!primaryRef) return;
-    const current = glyphAdjustment ?? { at: primaryRef!.at, gid: primaryRef!.gid, dx: 0, dy: 0, scaleX: 1, scaleY: 1, thickness: 0, rotation: 0 };
-    const next = { ...current, ...patch, rotation: patch.rotation ?? current.rotation ?? 0 };
-    up({ glyphs: [...o.glyphs.filter((g) => !(g.at === primaryRef!.at && g.gid === primaryRef!.gid)), next] }, `glyph:${primaryRef!.at}:${key}`);
+  /** One field edit applies to every picked letter at once (a single undo step). */
+  const setGlyph = (patch: Partial<Omit<NonNullable<typeof glyphAdjustment>, "at" | "gid">>, key: string) => {
+    if (!selRefs.length) return;
+    up({ glyphs: patchGlyphs(o.glyphs, selRefs, patch) }, `glyph:${key}`);
   };
   const editingMarks = markEdit?.objectId === o.id;
   const at = editingMarks ? markEdit.at : null;
@@ -104,7 +104,16 @@ export function CalligraphyPanel({ editor, o }: { editor: Editor; o: TextObject 
         </CollapsibleTrigger>
         <CollapsibleContent className="pt-2">
           <Group title="Glyph editor · تقسيم الحروف والتحكم الفردي">
-            <p className="text-[11px] leading-relaxed text-muted-foreground">اختر وحدة الحرف المتجهية بصورة مستقلة، ثم غيّر موضعها وعرضها وارتفاعها وسُمكها دون التأثير على بقية الكلمة.</p>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">اختر وحدة الحرف المتجهية بصورة مستقلة، ثم غيّر موضعها وعرضها وارتفاعها وسُمكها ودورانها دون التأثير على بقية الكلمة.</p>
+            <Button
+              size="sm"
+              variant={editingGlyph ? "default" : "outline"}
+              className="w-full"
+              disabled={!layout?.glyphs.some((g) => g.editAt >= 0 && !g.mark && g.d)}
+              onClick={() => { setMarkEdit(null); setGlyphEdit(editingGlyph ? null : { objectId: o.id, refs: [] }); }}
+            >
+              <Move /> {editingGlyph ? "إنهاء تحرير الحروف" : "تحرير الحروف في مساحة الرسم"}
+            </Button>
             {layout && (
               <div className="grid grid-cols-5 gap-1.5">
                 {layout.glyphs.filter((g) => g.editAt >= 0 && !g.mark && g.d).map((g, i) => {
@@ -115,16 +124,20 @@ export function CalligraphyPanel({ editor, o }: { editor: Editor; o: TextObject 
                 })}
               </div>
             )}
+            {editingGlyph && selRefs.length > 0 && <p className="text-[11px] text-muted-foreground">الحروف المحددة: {selRefs.length} · Shift/Control+Nقر يضيف أو يحذف حرفًا من التحديد · مفاتيح الأسهم تحرّك المحدد.</p>}
             {editingGlyph && selectedGlyphLayout ? (
               <div className="space-y-2 rounded-md border border-primary/30 bg-primary/5 p-2">
-                <div className="flex items-center justify-between text-xs font-semibold"><span>الحرف المحدد: {o.text[primaryRef!.at] ?? "؟"}</span><Button size="sm" variant="ghost" onClick={() => setGlyphEdit(null)}>إلغاء التحديد</Button></div>
-                <SmallNum label="الإزاحة الأفقية" suffix="em" step={0.01} value={glyphAdjustment?.dx ?? 0} onChange={(n) => setGlyph({ dx: n }, "dx")} />
-                <SmallNum label="الإزاحة الرأسية" suffix="em" step={0.01} value={glyphAdjustment?.dy ?? 0} onChange={(n) => setGlyph({ dy: n }, "dy")} />
-                <SmallNum label="العرض الأفقي" suffix="%" step={1} min={20} max={300} value={(glyphAdjustment?.scaleX ?? 1) * 100} onChange={(n) => setGlyph({ scaleX: n / 100 }, "width")} />
-                <SmallNum label="الارتفاع الرأسي" suffix="%" step={1} min={20} max={300} value={(glyphAdjustment?.scaleY ?? 1) * 100} onChange={(n) => setGlyph({ scaleY: n / 100 }, "height")} />
-                <SmallNum label="سُمك إضافي" suffix="px" step={0.5} min={0} max={24} value={glyphAdjustment?.thickness ?? 0} onChange={(n) => setGlyph({ thickness: n }, "thickness")} />
+                <div className="flex items-center justify-between text-xs font-semibold"><span>{selRefs.length > 1 ? `${selRefs.length} حروف محددة` : `الحرف المحدد: ${o.text[primaryRef!.at] ?? "؟"}`}</span><Button size="sm" variant="ghost" onClick={() => setGlyphEdit(null)}>إلغاء التحديد</Button></div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <SmallNum label="الإزاحة الأفقية" suffix="em" step={0.01} value={glyphAdjustment?.dx ?? 0} onChange={(n) => setGlyph({ dx: n }, "dx")} />
+                  <SmallNum label="الإزاحة الرأسية" suffix="em" step={0.01} value={glyphAdjustment?.dy ?? 0} onChange={(n) => setGlyph({ dy: n }, "dy")} />
+                  <SmallNum label="العرض الأفقي" suffix="%" step={1} min={20} max={300} value={(glyphAdjustment?.scaleX ?? 1) * 100} onChange={(n) => setGlyph({ scaleX: n / 100 }, "width")} />
+                  <SmallNum label="الارتفاع الرأسي" suffix="%" step={1} min={20} max={300} value={(glyphAdjustment?.scaleY ?? 1) * 100} onChange={(n) => setGlyph({ scaleY: n / 100 }, "height")} />
+                  <SmallNum label="سُمك إضافي" suffix="px" step={0.5} min={0} max={24} value={glyphAdjustment?.thickness ?? 0} onChange={(n) => setGlyph({ thickness: n }, "thickness")} />
+                  <SmallNum label="الدوران" suffix="°" step={0.5} min={-180} max={180} value={glyphAdjustment?.rotation ?? 0} onChange={(n) => setGlyph({ rotation: n }, "rotation")} />
+                </div>
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1" onClick={() => up({ glyphs: o.glyphs.filter((g) => !(g.at === primaryRef!.at && g.gid === primaryRef!.gid)) })}>إعادة ضبط الحرف</Button>
+                  <Button size="sm" variant="outline" className="flex-1" onClick={() => up({ glyphs: resetGlyphs(o.glyphs, selRefs) })}>إعادة ضبط المحدد</Button>
                   <Button size="sm" variant="outline" className="flex-1" onClick={() => { up({ glyphs: [] }); setGlyphEdit(null); }}>إعادة ضبط الكل</Button>
                 </div>
               </div>
